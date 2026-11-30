@@ -337,9 +337,10 @@ const CONTENT_LIMIT = 250;
    列宽 150.3→158.9 等比放大：24.4/80.1/27.3/18.5 → 25.8/84.7/28.9/19.5 */
 /* 合同违约条款那一行、扣除违约金结果那段 —— 打印版与 Word 共用，改措辞只改这里 */
 function penaltyRefText(d) {
-  const p = d.penalty;
-  if (!p) return '';
-  return `${p.item}\n——${PENALTY.source}${p.no ? ` 第 ${p.no} 条` : ''}${p.money ? `　违约金 ${p.money}` : ''}`;
+  const list = d.penalty || [];
+  const one = (p) => `${p.item}\n——${PENALTY.source}${p.no ? ` 第 ${p.no} 条` : ''}${p.money ? `　违约金 ${p.money}` : ''}`;
+  if (list.length <= 1) return list[0] ? one(list[0]) : '';
+  return list.map((p, i) => `${i + 1}. ${one(p)}`).join('\n');
 }
 
 function penaltyResultText(d) {
@@ -351,7 +352,7 @@ function penaltyResultText(d) {
 }
 
 function renderPenalty(d) {
-  const p = d.penalty;
+  const p = d.penalty?.length;
   const twoRefs = `
     ${d.clause ? `<div class="ref-block">
         <div class="ref-head">一、安全隐患依据</div>
@@ -474,10 +475,15 @@ function mergeRecords(list) {
     })(),
     /* 🔴 考核单三件必须跟着合并结果走，漏了就印出一张没有扣款依据的单
        （09-07 第一版就漏了，版面上「二、合同违约条款」和「扣除违约金结果」全空）。
-       违约条款取第 1 条（同责任单位/期限的处理），金额按各条求和。 */
+       违约条款：各条全部印、按「协议书序号＋违章情形」去重（11-30 王群：选两条只印一条），
+       金额按各条求和。 */
     checkDate: list.map((d) => d.checkDate).find(Boolean) || '',
     place: [...new Set(list.map((d) => d.place).filter(Boolean))].join('、'),
-    penalty: list.map((d) => d.penalty).find(Boolean) || null,
+    penalty: (() => {
+      const seen = new Map();
+      list.flatMap((d) => d.penalty || []).forEach((p) => seen.set(`${p.no}|${p.item}`, p));
+      return [...seen.values()];
+    })(),
     amount: (() => {
       const nums = list.map((d) => parseFloat(d.amount)).filter((n) => Number.isFinite(n));
       return nums.length ? String(nums.reduce((a, b) => a + b, 0)) : '';
@@ -505,7 +511,7 @@ function renderAll(list) {
    缺任一项就拦住，并说清缺什么，而不是印出一张缺依据的单。 */
 function penaltyBlockers(list) {
   const miss = [];
-  if (list.some((d) => !d.penalty)) miss.push('「违章条目」未选');
+  if (list.some((d) => !d.penalty?.length)) miss.push('「违章条目」未选');
   if (list.some((d) => !d.amount)) miss.push('「考核金额」未填');
   return miss;
 }
@@ -923,29 +929,33 @@ function rmbUpper(input) {
 }
 
 /* 读「违章条目」→ 分包违约处罚对照表，取出合同违约条款（考核单第二套引用）。
-   返回 {item, no, money}；没选违章条目返回 null —— 调用方据此拦住开单。 */
+   返回 [{item, no, money}, …]（一条记录可选多个违章条目，全部读出）；
+   没选违章条目返回 [] —— 调用方据此拦住开单。 */
 async function readPenaltyClause(table, byName, recordId) {
   const meta = byName.get(PENALTY.clauseField);
-  if (!meta) return null;
+  if (!meta) return [];
   try {
     const link = linkOf(await table.getCellValue(meta.id, recordId));
-    if (!link) return null;
-    const rid = link.recordIds[0];
+    if (!link) return [];
     const rt = await bitable.base.getTableById(link.tableId);
     const rm = new Map((await rt.getFieldMetaList()).map((m) => [m.name, m]));
-    const get = async (name) => {
-      const id = rm.get(name)?.id;
-      return id ? ((await rt.getCellString(id, rid)) || '').trim() : '';
-    };
-    return {
-      item: await get(PENALTY.refTable.item),
-      no: await get(PENALTY.refTable.no),
-      /* 🔴 金额原样取文本，不转数字 ——
-         对照表里是「2000/项」「2000/人·次」这种，计费方式本身就是依据的一部分 */
-      money: await get(PENALTY.refTable.money),
-    };
+    const out = [];
+    for (const rid of link.recordIds) {
+      const get = async (name) => {
+        const id = rm.get(name)?.id;
+        return id ? ((await rt.getCellString(id, rid)) || '').trim() : '';
+      };
+      out.push({
+        item: await get(PENALTY.refTable.item),
+        no: await get(PENALTY.refTable.no),
+        /* 🔴 金额原样取文本，不转数字 ——
+           对照表里是「2000/项」「2000/人·次」这种，计费方式本身就是依据的一部分 */
+        money: await get(PENALTY.refTable.money),
+      });
+    }
+    return out;
   } catch {
-    return null;
+    return [];
   }
 }
 
@@ -982,8 +992,26 @@ async function doPrint(kind) {
   docType = kind;
   const r = await issue(kind);
   renderAll(lastList);
-  if (r?.made) setStatus(`已发号 ${r.no}，正在打开打印…`);
+  /* 🔴 renderAll 刚重建了 <img>，且 load() 重读的附件是新的临时链接 ——
+     不等加载完就 print，照片位置是空白（11-30 王群：照片打不出来） */
+  setStatus('等待照片加载…');
+  const bad = await waitImages(host, 15000);
+  setStatus(`${r?.made ? `已发号 ${r.no}；` : ''}正在打开打印…`
+    + (bad ? `；🔴 ${bad} 张照片未能载入` : ''), bad > 0);
   window.print();
+}
+
+/* 等容器内所有图片加载完（或超时），返回没加载成功的张数 */
+async function waitImages(root, timeout) {
+  const imgs = [...root.querySelectorAll('img')];
+  const one = (img) => img.complete
+    ? Promise.resolve()
+    : new Promise((ok) => { img.onload = img.onerror = ok; });
+  await Promise.race([
+    Promise.all(imgs.map(one)),
+    new Promise((ok) => setTimeout(ok, timeout)),
+  ]);
+  return imgs.filter((i) => !i.complete || !i.naturalWidth).length;
 }
 
 async function doWord(kind) {
@@ -1034,7 +1062,7 @@ function dbg() {
   ].join(' ｜ ');
 }
 
-const BUILD = '2026-11-22c';
+const BUILD = '2026-11-30a';
 
 /* 版本号常驻工具条 —— 排查「线上到底更新没有」时第一眼就能看到 */
 document.getElementById('build-tag').textContent = `build ${BUILD}`;
@@ -1051,8 +1079,8 @@ const OFFLINE_SAMPLE = [{
   period: '2026-01-01',
   clause: '1、高处作业人员未按规定系挂安全带。\n'
         + '——《中冶南方安全检查隐患考核实施细则》（中冶南方政〔2026〕131号）第 154 项',
-  penalty: { item: '进入施工现场高处作业不按规定系挂安全带的',
-             no: '1.2', money: '2000/人·次' },
+  penalty: [{ item: '进入施工现场高处作业不按规定系挂安全带的',
+               no: '1.2', money: '2000/人·次' }],
   amount: '4000',
   people: '王子清、张三',
   receipt: 'https://ajptfmp8hncz.jp.larksuite.com/share/base/'
