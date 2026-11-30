@@ -592,6 +592,7 @@ async function load() {
   const missing = Object.values(FIELDS).filter((name) => !byName.has(name));
 
   const list = [];
+  lastPicked = [];
   for (let i = 0; i < picked.ids.length; i++) {
     if (picked.ids.length > 1) setStatus(`读取中 ${i + 1}/${picked.ids.length}…`);
     list.push(await readOne(table, byName, picked.ids[i]));
@@ -614,10 +615,11 @@ async function load() {
   const merged = mergeRecords(list);
   const chars = (merged.hazard || '').length + (merged.clause || '').length;
   const over = chars > CONTENT_LIMIT;
-  const head = list.length > 1
+  const head = (list.length > 1
     ? `已合并 ${list.length} 条隐患到一张单　·　${picked.from}`
       + (clash.length ? `；${clash.join('、')}各条不一致，已取第 1 条` : '')
-    : `${list[0].no || '未发号（打印或下载 Word 时自动发号）'}　·　${picked.from}`;
+    : `${list[0].no || '未发号（打印或下载 Word 时自动发号）'}　·　${picked.from}`)
+    + (lastPicked.length ? `　·　违反条款只印了第 ${lastPicked.join('／')} 项，请看预览核对` : '');
   const warn = over
     ? `${head}；🔴 隐患栏共 ${chars} 字，超过一页可容的 ${CONTENT_LIMIT} 字，`
       + `打印会多出一张空白页 —— 建议拆成多张单`
@@ -685,9 +687,50 @@ async function readOne(table, byName, recordId) {
    （这不违反「AI 只归类不判级」：等级仍由「对照标准条目」lookup 带出，
    这里只是取条款号印在单子上，不参与定级。） */
 async function readClause(table, byName, recordId) {
-  const fromLink = await clauseFromLink(table, byName, recordId);
-  if (fromLink) return fromLink;
-  return clauseFromAI(await textOf(table, byName, FIELDS.aiHint, recordId));
+  const raw = (await clauseFromLink(table, byName, recordId))
+    || clauseFromAI(await textOf(table, byName, FIELDS.aiHint, recordId));
+  return trimClause(raw, await textOf(table, byName, FIELDS.hazard, recordId));
+}
+
+/* 条目有多个小项时只印命中的（11-30 王群定）：
+   例：第 246 条脚手架架体结构有 8 个小项，全印 230 字，加上隐患描述超过一页的 CONTENT_LIMIT，
+   单条隐患也会多出空白页。做法：按隐患描述与各小项共有的双字词打分，取最高分及接近最高分的小项（最多 3 项）；
+   一项都对不上就印全文；挑完仍放不下一页，只印条款号。条款号永远保留。
+   🔴 这是关键词匹配，不是判断——打印前看一眼预览，挑错了在状态栏提示的小项号上核对。 */
+const SYN = [[/未落地|不落地|未着地/g, '悬空'], [/斜撑/g, '剪刀撑'], [/安全带/g, '安全带'], [/临边/g, '临边']];
+const STOP = new Set(['未按', '按规', '规定', '设置', '要求', '不符', '符合', '规范', '或未', '未设', '置或', '等。', '造成', '导致', '存在', '不足', '超过', '方案', '材料', '作业', '施工', '现场', '人员', '脚手', '手架', '架体']);
+function bigrams(t) {
+  const out = new Set();
+  const z = t.replace(/[^\u4e00-\u9fa5A-Za-z0-9]/g, '|');
+  for (let i = 0; i < z.length - 1; i++) {
+    const b = z.slice(i, i + 2);
+    if (!b.includes('|') && !STOP.has(b)) out.add(b);
+  }
+  return out;
+}
+function pickItems(content, hazard) {
+  const items = content.split(/\n(?=\s*\d+、)/).map((x) => x.trim()).filter(Boolean);
+  if (items.length < 2 || !hazard) return { text: content, picked: null };
+  let h = hazard; SYN.forEach(([re, to]) => { h = h.replace(re, to); });
+  const hb = bigrams(h);
+  const score = items.map((it) => { let n = 0; bigrams(it).forEach((b) => { if (hb.has(b)) n++; }); return n; });
+  const best = Math.max(...score);
+  if (best < 1) return { text: content, picked: null };
+  const idx = score.map((v, i) => [v, i]).filter(([v]) => v >= Math.max(1, best * 0.75))
+    .sort((a, b) => b[0] - a[0]).slice(0, 3).map(([, i]) => i).sort((a, b) => a - b);
+  return { text: idx.map((i) => items[i]).join('\n'), picked: idx.map((i) => (items[i].match(/^\d+/) || [i + 1])[0]) };
+}
+let lastPicked = [];
+function trimClause(raw, hazard) {
+  if (!raw) return raw;
+  const cut = raw.lastIndexOf('\n——');
+  const content = cut >= 0 ? raw.slice(0, cut) : raw;
+  const tail = cut >= 0 ? raw.slice(cut + 1) : '';
+  const { text, picked } = pickItems(content, hazard);
+  if (picked) lastPicked.push(picked.join('、'));
+  let out = tail ? `${text}\n${tail}` : text;
+  if ((hazard || '').length + out.length > CONTENT_LIMIT && tail) { out = tail; lastPicked.push('仅条款号'); }
+  return out;
 }
 
 async function textOf(table, byName, name, recordId) {
@@ -1062,7 +1105,7 @@ function dbg() {
   ].join(' ｜ ');
 }
 
-const BUILD = '2026-11-30a';
+const BUILD = '2026-11-30b';
 
 /* 版本号常驻工具条 —— 排查「线上到底更新没有」时第一眼就能看到 */
 document.getElementById('build-tag').textContent = `build ${BUILD}`;
