@@ -222,6 +222,20 @@ function attachPage(d) {
     </div>`;
 }
 
+/* 整改回执二维码（整改单、考核单共用）。
+   🔴 12-02 王群：考核单原来不印码（09-08 定），接收单位没法回执，改为两种单都印同一个回执码。 */
+function qrBadge(d) {
+  return d.qr
+    ? `<span class="qr-badge">
+         <span class="qr-caps">
+           <span class="qr-cap">扫码上传<br/>整改照片</span>
+           ${d.qrGeneric ? '<span class="qr-cap qr-warn">须自行填<br/>隐患编号</span>' : ''}
+         </span>
+         <span class="qr-img"><img src="${d.qr}" alt="整改回执二维码" /></span>
+       </span>`
+    : '';
+}
+
 function renderOne(d) {
   /* 责任部门按两行四列排：自然换行会把「办公室」拆成「办公｜室」（10-10 王群） */
   const checkboxes = [...DEPTS, '其他：'].map((n) => `<span>▢${n}</span>`).join('');
@@ -231,15 +245,7 @@ function renderOne(d) {
      CONTENT_LIMIT 字。二维码若参与流式布局会往下挤，那个字数边界就得重测。 */
   /* 🔴 说明文字排在码的**左侧**而不是下方：标题区到表格顶只有 ~23mm，
      文字放下方会溢进表格第一行的「合同号」格里（09-08 出图实测）。 */
-  const qrHtml = d.qr
-    ? `<span class="qr-badge">
-         <span class="qr-caps">
-           <span class="qr-cap">扫码上传<br/>整改照片</span>
-           ${d.qrGeneric ? '<span class="qr-cap qr-warn">须自行填<br/>隐患编号</span>' : ''}
-         </span>
-         <span class="qr-img"><img src="${d.qr}" alt="整改回执二维码" /></span>
-       </span>`
-    : '';
+  const qrHtml = qrBadge(d);
 
   /* 第一页：单据本体。列宽用 colgroup 锁死，与模板 tblGrid 一致 */
   const page1 = `
@@ -367,7 +373,7 @@ function renderPenalty(d) {
     <div class="page">
       <p class="doc-title">环境、职业健康安全条款违约金通知单</p>
       <p class="doc-subtitle">（CCEPC-PM-AQ-29）</p>
-      <p class="doc-no">编号：${esc(d.noKh)}</p>
+      <p class="doc-no">编号：${esc(d.noKh)}${qrBadge(d)}</p>
       <table class="form kh">
         <colgroup>
           <col style="width:112px" /><col style="width:276px" />
@@ -1105,7 +1111,7 @@ function dbg() {
   ].join(' ｜ ');
 }
 
-const BUILD = '2026-11-30b';
+const BUILD = '2026-12-02a';
 
 /* 版本号常驻工具条 —— 排查「线上到底更新没有」时第一眼就能看到 */
 document.getElementById('build-tag').textContent = `build ${BUILD}`;

@@ -161,6 +161,25 @@ async function attachSection(photos, no) {
   return { blocks: [table([half, half], rows)], fail };
 }
 
+/* 编号行＋浮动二维码（整改单、考核单共用）。同打印版：浮动挂在编号行右上方，不占流式高度，
+   否则编号行被撑高 20mm，整张单挤到第二页（11-22 出样实测）。12-02 起考核单也印。 */
+function qrNoLine(no, d, qr, W) {
+  return new Paragraph({
+    spacing: { before: 200, after: 80 },
+    tabStops: [{ type: 'right', position: TW(W - 23) }],
+    children: [run(`编号：${no || ''}`), new TextRun({ text: '\t' }),
+      run(d.qrGeneric ? '扫码上传整改照片（须自行填隐患编号）' : '扫码上传整改照片', { size: 9 }),
+      new ImageRun({ type: 'png', data: qr.data,
+        transformation: { width: EMU_PX(21), height: EMU_PX(21) },
+        floating: {
+          horizontalPosition: { relative: HorizontalPositionRelativeFrom.MARGIN, align: HorizontalPositionAlign.RIGHT },
+          verticalPosition: { relative: VerticalPositionRelativeFrom.PARAGRAPH, offset: -15 * 36000 },
+          wrap: { type: TextWrappingType.NONE },
+          allowOverlap: true,
+        } })],
+  });
+}
+
 /* ── 整改单 AQ-05：6 列 31.2/28.7/27.0/26.5/19.2/26.3mm ── */
 async function zgDoc(d) {
   const C = [31.2, 28.7, 27.0, 26.5, 19.2, 26.3];
@@ -207,22 +226,7 @@ async function zgDoc(d) {
   const head = header('安全隐患通知(整改)单', 'CCEPC-PM-AQ-05', d.no);
   /* 二维码：同打印版，浮动挂在编号行右上方（伸到标题右侧空白处），不占流式高度，
      否则编号行被撑高 20mm，整张单挤到第二页（11-22 出样实测） */
-  if (qr) {
-    head.splice(head.length - 1, 1, new Paragraph({
-      spacing: { before: 200, after: 80 },
-      tabStops: [{ type: 'right', position: TW(W - 23) }],
-      children: [run(`编号：${d.no || ''}`), new TextRun({ text: '\t' }),
-        run(d.qrGeneric ? '扫码上传整改照片（须自行填隐患编号）' : '扫码上传整改照片', { size: 9 }),
-        new ImageRun({ type: 'png', data: qr.data,
-          transformation: { width: EMU_PX(21), height: EMU_PX(21) },
-          floating: {
-            horizontalPosition: { relative: HorizontalPositionRelativeFrom.MARGIN, align: HorizontalPositionAlign.RIGHT },
-            verticalPosition: { relative: VerticalPositionRelativeFrom.PARAGRAPH, offset: -15 * 36000 },
-            wrap: { type: TextWrappingType.NONE },
-            allowOverlap: true,
-          } })],
-    }));
-  }
+  if (qr) head.splice(head.length - 1, 1, qrNoLine(d.no, d, qr, W));
 
   const body = [...head, table(C, rows)];
   const a = d.photos?.length ? await attachSection(d.photos, d.no) : null;
@@ -274,7 +278,10 @@ async function khDoc(d, t) {
       + '2、本违约金通知单扫描版（签字盖章后）同当周安全周报一并提交。', { size: 9, line: 261 }), { w: W, span: 4 })]),
   ];
 
-  const body = [...header('环境、职业健康安全条款违约金通知单', 'CCEPC-PM-AQ-29', d.noKh), table(C, rows)];
+  const head = header('环境、职业健康安全条款违约金通知单', 'CCEPC-PM-AQ-29', d.noKh);
+  const qr = d.qr ? await loadImage(d.qr) : null;
+  if (qr) head.splice(head.length - 1, 1, qrNoLine(d.noKh, d, qr, W));
+  const body = [...head, table(C, rows)];
   const a = d.photos?.length ? await attachSection(d.photos, d.noKh) : null;
   return { body, attach: a?.blocks, fail: a?.fail || 0 };
 }
