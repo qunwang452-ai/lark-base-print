@@ -623,7 +623,9 @@ async function load() {
   const over = chars > CONTENT_LIMIT;
   const head = (list.length > 1
     ? `已合并 ${list.length} 条隐患到一张单　·　${picked.from}`
-      + (clash.length ? `；${clash.join('、')}各条不一致，已取第 1 条` : '')
+      + (clash.includes('责任单位') ? '；🔴 责任单位不一致，不能合并打印，请按单位分开选' : '')
+      + (clash.filter((c) => c !== '责任单位').length
+        ? `；${clash.filter((c) => c !== '责任单位').join('、')}各条不一致，已取第 1 条` : '')
     : `${list[0].no || '未发号（打印或下载 Word 时自动发号）'}　·　${picked.from}`)
     + (lastPicked.length ? `　·　违反条款只印了第 ${lastPicked.join('／')} 项，请看预览核对` : '');
   const warn = over
@@ -1029,6 +1031,14 @@ async function issue(kind) {
 }
 
 function blocked(kind) {
+  /* 🔴 12-19 加：不同责任单位不许合并成一张单。原来只提示「已取第 1 条」照样能打，
+     KH-07-26083、ZG-08-26002 就是这样把第二个单位的隐患印到了第一个单位的单子上 */
+  const units = [...new Set(lastList.map((d) => d.unit).filter(Boolean))];
+  if (units.length > 1) {
+    setStatus(`选中的记录分属 ${units.length} 个责任单位（${units.join('、')}），`
+      + `不能合并成一张单 —— 请按责任单位分开选、分开打印`, true);
+    return true;
+  }
   if (kind !== 'kh') return false;
   const miss = penaltyBlockers(lastList);
   if (!miss.length) return false;
@@ -1083,7 +1093,20 @@ async function doWord(kind) {
     + (fail ? `；🔴 ${fail} 张照片未能载入，Word 里留了位置请手动插入` : ''), fail > 0);
 }
 
-const guard = (fn) => () => fn().catch(onErr);
+/* 🔴 12-19 加：发号期间锁住按钮。原来连点两下（或点完打印马上点 Word）会并发发号，
+   第二次把第一次的号覆盖掉，造成跳号（ZG-01-26015、26024 都是这样丢的） */
+const ACTION_BTNS = ['btn-print', 'btn-print-kh', 'btn-word', 'btn-word-kh']
+  .map((id) => document.getElementById(id));
+let busy = false;
+const guard = (fn) => async () => {
+  if (busy) return;
+  busy = true;
+  ACTION_BTNS.forEach((b) => { b.disabled = true; });
+  try { await fn(); } catch (e) { onErr(e); } finally {
+    busy = false;
+    ACTION_BTNS.forEach((b) => { b.disabled = false; });
+  }
+};
 document.getElementById('btn-print').onclick = guard(() => doPrint('zg'));
 document.getElementById('btn-print-kh').onclick = guard(() => doPrint('kh'));
 document.getElementById('btn-word').onclick = guard(() => doWord('zg'));
@@ -1111,7 +1134,7 @@ function dbg() {
   ].join(' ｜ ');
 }
 
-const BUILD = '2026-12-02a';
+const BUILD = '2026-12-19a';
 
 /* 版本号常驻工具条 —— 排查「线上到底更新没有」时第一眼就能看到 */
 document.getElementById('build-tag').textContent = `build ${BUILD}`;
