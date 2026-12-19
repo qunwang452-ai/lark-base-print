@@ -830,26 +830,115 @@ async function readProjectCode(table, byName, recordId) {
   }
 }
 
-/* 算该项目该年度的下一个流水号。
-   🔴 扫全表的「整改单编号」列取最大值，而不是数记录条数 ——
-   数条数在删过记录后会重号，取最大值不会。 */
-async function nextOrderNo(table, byName, projCode, kind = 'zg') {
+/* 🔴 12-19 改（王群：「这个编号不能再出任何的问题」）：号由「单据发号登记」表发，
+   不再从隐患台账现算。原来取台账最大值 +1，最大号那条被删或单号被清空就会重发同一个号，
+   和已发出的纸质单重号；删中间的记录就缺号。登记表只增不删，没开出去的号标「作废」写原因，
+   每个号都有一行、说得清去向。 */
+const REG = {
+  table: '单据发号登记',
+  no: '单据编号', kind: '类型', prefix: '前缀', seq: '流水号',
+  state: '状态', link: '关联隐患', src: '来源', order: '登记序', voidReason: '作废原因',
+};
+
+function cellText(v) {
+  if (v == null) return '';
+  if (Array.isArray(v)) return v.map(cellText).join('');
+  if (typeof v === 'object') return String(v.text ?? v.name ?? v.value ?? '');
+  return String(v);
+}
+
+async function regOpen() {
+  /* 按表清单找名字再取表 —— getTableByName 找不到时只抛一句空话，排查不了 */
+  const metas = await bitable.base.getTableMetaList();
+  const m = metas.find((x) => x.name === REG.table);
+  if (!m) {
+    throw new Error(`找不到「${REG.table}」表，已停止发号（不发号就不会出错号），请联系安全总监。`
+      + `插件看到的表：${metas.map((x) => x.name).join('、')}`);
+  }
+  const t = await bitable.base.getTableById(m.id);
+  const by = new Map((await t.getFieldMetaList()).map((m) => [m.name, m]));
+  const miss = Object.entries(REG).filter(([k, n]) => k !== 'table' && !by.has(n)).map(([, n]) => n);
+  if (miss.length) throw new Error(`「${REG.table}」缺字段：${miss.join('、')}，已停止发号`);
+  return { t, by };
+}
+
+async function regRows(reg) {
+  const { t, by } = reg;
+  const out = [];
+  let pageToken;
+  do {
+    const res = await t.getRecords({ pageSize: 5000, pageToken });
+    for (const r of res.records) {
+      const f = r.fields;
+      out.push({
+        id: r.recordId,
+        no: cellText(f[by.get(REG.no).id]).trim(),
+        seq: Number(f[by.get(REG.seq).id]) || 0,
+        state: cellText(f[by.get(REG.state).id]).trim(),
+        links: linkOf(f[by.get(REG.link).id])?.recordIds || [],
+        order: parseInt(cellText(f[by.get(REG.order).id]).replace(/\D/g, ''), 10) || Infinity,
+      });
+    }
+    pageToken = res.hasMore ? res.pageToken : undefined;
+  } while (pageToken);
+  return out;
+}
+
+const optOf = (meta, name) => {
+  const o = (meta.property?.options || []).find((x) => x.name === name);
+  if (!o) throw new Error(`「${REG.table}」的「${meta.name}」没有选项「${name}」`);
+  return { id: o.id, text: o.name };
+};
+
+/* 算下一个号：登记表与隐患台账两边取最大，再 +1（台账那边兜底，防登记表漏导） */
+async function nextOrderNo(table, byName, projCode, kind, rows) {
   const cfg = ORDER[kind];
   const yy = String(new Date().getFullYear()).slice(2);
   const prefix = `${cfg.prefix}-${projCode}-${yy}`;
   const noMeta = byName.get(cfg.field);
   if (!noMeta) throw new Error(`表里没有「${cfg.field}」字段`);
 
-  const ids = await table.getRecordIdList();
+  const seqOf = (v) => (v.startsWith(prefix) ? parseInt(v.slice(prefix.length), 10) : NaN);
   let max = 0;
+  for (const r of rows) {
+    const n = seqOf(r.no);
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  const ids = await table.getRecordIdList();
   for (const rid of ids) {
     let v = '';
     try { v = (await table.getCellString(noMeta.id, rid)) || ''; } catch { continue; }
-    if (!v.startsWith(prefix)) continue;
-    const n = parseInt(v.slice(prefix.length), 10);
+    const n = seqOf(v.trim());
     if (Number.isFinite(n) && n > max) max = n;
   }
-  return prefix + String(max + 1).padStart(ORDER.width, '0');
+  return { prefix, seq: max + 1, no: prefix + String(max + 1).padStart(ORDER.width, '0') };
+}
+
+/* 在登记表里占号。写入后重读：同号出现两行（两人同时发号）时，登记序靠后的一方删掉自己那行、换下一个号重来 */
+async function reserveNo(reg, table, byName, code, kind, recordIds) {
+  const { t, by } = reg;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const rows = await regRows(reg);
+    const n = await nextOrderNo(table, byName, code, kind, rows);
+    const mine = await t.addRecord({
+      fields: {
+        [by.get(REG.no).id]: n.no,
+        [by.get(REG.prefix).id]: n.prefix,
+        [by.get(REG.seq).id]: n.seq,
+        [by.get(REG.kind).id]: optOf(by.get(REG.kind), ORDER[kind].label),
+        [by.get(REG.state).id]: optOf(by.get(REG.state), '已开出'),
+        [by.get(REG.src).id]: optOf(by.get(REG.src), '插件发号'),
+        [by.get(REG.link).id]: { type: 'text', text: '', recordIds, tableId: table.id },
+      },
+    });
+    const same = (await regRows(reg)).filter((r) => r.no === n.no);
+    same.sort((a, b) => (a.order - b.order) || (a.id < b.id ? -1 : 1));
+    if (same.length <= 1 || same[0].id === mine) return n.no;
+    /* 撞号：别人先登记了，自己这行标作废（不删 —— 角色不给删除权限，登记表谁都删不掉），换下一个号 */
+    await t.setCellValue(by.get(REG.state).id, mine, optOf(by.get(REG.state), '作废'));
+    await t.setCellValue(by.get(REG.voidReason).id, mine, '两人同时发号撞号，系统自动作废，未印到单据上');
+  }
+  throw new Error('连续撞号 6 次，已停止发号，请稍后重试');
 }
 
 /* 给「这一张单」发一个号，写回参与合并的每条记录。
@@ -864,8 +953,22 @@ async function ensureOrderNo(table, byName, recordIds, kind = 'zg') {
   const cur = [];
   for (const rid of recordIds) cur.push(((await table.getCellString(noMeta.id, rid)) || '').trim());
 
+  const reg = await regOpen();
   let no = cur.find(Boolean);
   const made = !no;
+  if (no) {
+    /* 沿用已有号：必须在登记表里、没作废、且选中记录的号一致 —— 手填、手改的号一律不让打 */
+    const others = [...new Set(cur.filter((v) => v && v !== no))];
+    if (others.length) throw new Error(`选中记录的${cfg.label}编号不一致（${[no, ...others].join('、')}），不能合并成一张单`);
+    const row = (await regRows(reg)).find((r) => r.no === no);
+    if (!row) throw new Error(`${cfg.label}编号 ${no} 不在「${REG.table}」里（可能是手工填写或改过），已停止打印，请联系安全总监核对`);
+    if (row.state === '作废') throw new Error(`${cfg.label}编号 ${no} 已登记作废，不能再打印`);
+    const add = recordIds.filter((id) => !row.links.includes(id));
+    if (add.length) {
+      await reg.t.setCellValue(reg.by.get(REG.link).id, row.id,
+        { type: 'text', text: '', recordIds: [...row.links, ...add], tableId: table.id });
+    }
+  }
   if (!no) {
     const code = await readProjectCode(table, byName, recordIds[0]);
     if (!code) {
@@ -881,7 +984,7 @@ async function ensureOrderNo(table, byName, recordIds, kind = 'zg') {
         + `请确认该记录已选所在项目，且项目信息表里有「${ORDER.projCode}」字段`
       );
     }
-    no = await nextOrderNo(table, byName, code, kind);
+    no = await reserveNo(reg, table, byName, code, kind, recordIds);
   }
   for (let i = 0; i < recordIds.length; i++) {
     if (!cur[i]) await table.setCellValue(noMeta.id, recordIds[i], no);
@@ -1134,7 +1237,7 @@ function dbg() {
   ].join(' ｜ ');
 }
 
-const BUILD = '2026-12-19a';
+const BUILD = '2026-12-19b';
 
 /* 版本号常驻工具条 —— 排查「线上到底更新没有」时第一眼就能看到 */
 document.getElementById('build-tag').textContent = `build ${BUILD}`;
@@ -1196,3 +1299,55 @@ bitable.base
     return load();
   })
   .catch(onErr);
+
+/* 🔴 发号自检：只在本机 dev（npm run dev）且网址带 ?selftest 时跑，正式构建会整段剔除。
+   只动项目编号 99 的测试记录 —— 它会真的写号。12-19 为「登记表发号」上线前验证而写。 */
+if ((import.meta.env.DEV || import.meta.env.MODE === 'selftest') && location.search.includes('selftest')) {
+  (async () => {
+    const out = document.createElement('pre');
+    out.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#fff;padding:12px;font-size:12px;overflow:auto;white-space:pre-wrap;word-break:break-all';
+    document.body.appendChild(out);
+    const log = (s) => { out.textContent += s + '\n'; };
+    log(`自检 build ${BUILD} ${new Date().toISOString()}`);
+    try {
+      await bitable.base.getSelection();
+      const table = await bitable.base.getActiveTable();
+      const name = await table.getName();
+      if (name !== '隐患整改台账') throw new Error(`当前表是「${name}」，请切到隐患整改台账`);
+      const meta = await table.getFieldMetaList();
+      const byName = new Map(meta.map((m) => [m.name, m]));
+      const noId = byName.get(FIELDS.no).id;
+      const ids = [];
+      for (const rid of await table.getRecordIdList()) {
+        if ((await table.getCellString(noId, rid)) || '') continue;
+        if ((await readProjectCode(table, byName, rid)) !== '99') continue; /* 只动测试项目 99 */
+        ids.push(rid);
+        if (ids.length === 4) break;
+      }
+      if (ids.length < 4) throw new Error('找不到 4 条项目编号 99、无整改单号的测试记录');
+      const [A, B, C, D] = ids;
+      const reg = await regOpen();
+      const cnt = async (no) => (await regRows(reg)).filter((r) => r.no === no && r.state === '已开出').length; /* 撞号让出的那行是作废，不算 */
+      const ok = (c, s) => log(`${c ? '✅' : '❌'} ${s}`);
+      const expectErr = async (p) => { try { await p; return ''; } catch (e) { return e.message; } };
+
+      const r1 = await ensureOrderNo(table, byName, [A], 'zg');
+      ok(r1.made && (await table.getCellString(noId, A)) === r1.no && (await cnt(r1.no)) === 1, `1 新发号 ${r1.no}，台账已写、登记 1 行`);
+      const r2 = await ensureOrderNo(table, byName, [A], 'zg');
+      ok(!r2.made && r2.no === r1.no && (await cnt(r1.no)) === 1, `2 重打沿用 ${r2.no}，登记仍 1 行`);
+      const [rb, rc] = await Promise.all([
+        ensureOrderNo(table, byName, [B], 'zg'), ensureOrderNo(table, byName, [C], 'zg')]);
+      ok(rb.no !== rc.no && (await cnt(rb.no)) === 1 && (await cnt(rc.no)) === 1, `3 同时发号不撞：${rb.no} / ${rc.no}`);
+      await table.setCellValue(noId, D, r1.no.slice(0, -3) + '999');
+      const e4 = await expectErr(ensureOrderNo(table, byName, [D], 'zg'));
+      ok(e4.includes('不在'), `4 手填号被拒：${e4}`);
+      const row = (await regRows(reg)).find((r) => r.no === r1.no);
+      await reg.t.setCellValue(reg.by.get(REG.state).id, row.id, optOf(reg.by.get(REG.state), '作废'));
+      const e5 = await expectErr(ensureOrderNo(table, byName, [A], 'zg'));
+      ok(e5.includes('作废'), `5 作废号被拒：${e5}`);
+      const e6 = await expectErr(ensureOrderNo(table, byName, [B, C], 'zg'));
+      ok(e6.includes('不一致'), `6 两个不同号合并被拒：${e6}`);
+      log(`\n测试记录：${ids.join(', ')}`);
+    } catch (e) { log(`💥 ${e?.stack || e}`); }
+  })();
+}
