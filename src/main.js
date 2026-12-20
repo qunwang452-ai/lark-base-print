@@ -1125,8 +1125,52 @@ function fmtClause(content, no) {
 /* 发号并重读。🔴 这是插件唯一写 Base 的地方：点「打印」或「下载 Word」才写，
    只是打开插件看预览不写 —— 免得翻看一下就把号占掉。
    离线样例（ctx 为空）不发号。 */
+/* 🔴 12-20 加：检查人员的所属项目 ≠ 记录的所在项目 → 不发号、不打印。
+   YH-20261218567：定昌张新和建的空白行被 KPN 张扬续填，检查人员改了、所在项目还是定昌，
+   打出 KH-05-26003 抬头「定昌电厂」。检查人员在人员信息表里只挂 1 个项目时才比对；
+   公司层面人员（没挂项目或挂多个）不拦。 */
+async function inspectorMismatch(table, byName, recordIds) {
+  const insMeta = byName.get('检查人员');
+  const projMeta = byName.get(FIELDS.project);
+  if (!insMeta || !projMeta) return '';
+  const nameCache = new Map();
+  const projName = async (tid, rid) => {
+    const k = `${tid}/${rid}`;
+    if (!nameCache.has(k)) {
+      const t = await bitable.base.getTableById(tid);
+      const pf = (await t.getFieldMetaList()).find((m) => m.isPrimary);
+      nameCache.set(k, pf ? ((await t.getCellString(pf.id, rid)) || rid) : rid);
+    }
+    return nameCache.get(k);
+  };
+  for (const rid of recordIds) {
+    const proj = linkOf(await table.getCellValue(projMeta.id, rid));
+    const ins = linkOf(await table.getCellValue(insMeta.id, rid));
+    if (!proj || !ins) continue;
+    const pt = await bitable.base.getTableById(ins.tableId);
+    const pm = new Map((await pt.getFieldMetaList()).map((m) => [m.name, m]));
+    const pProj = pm.get('所在项目');
+    const pName = pm.get('姓名');
+    if (!pProj) continue;
+    for (const pid of ins.recordIds) {
+      const own = linkOf(await pt.getCellValue(pProj.id, pid));
+      if (!own || own.recordIds.length !== 1) continue; /* 公司层面人员不拦 */
+      if (!proj.recordIds.includes(own.recordIds[0])) {
+        const who = pName ? await pt.getCellString(pName.id, pid) : '检查人员';
+        return `检查人员「${who}」属于「${await projName(own.tableId, own.recordIds[0])}」，`
+          + `这条记录的所在项目却是「${await projName(proj.tableId, proj.recordIds[0])}」—— `
+          + '可能是用了别人留下的空白行。请先把所在项目改对再打印';
+      }
+    }
+  }
+  return '';
+}
+
 async function issue(kind) {
   if (!ctx) return null;
+  setStatus('核对检查人员与所在项目…');
+  const bad = await inspectorMismatch(ctx.table, ctx.byName, ctx.ids);
+  if (bad) throw new Error(bad);
   setStatus('发号中…');
   const r = await ensureOrderNo(ctx.table, ctx.byName, ctx.ids, kind);
   await load();
@@ -1237,7 +1281,7 @@ function dbg() {
   ].join(' ｜ ');
 }
 
-const BUILD = '2026-12-19b';
+const BUILD = '2026-12-20a';
 
 /* 版本号常驻工具条 —— 排查「线上到底更新没有」时第一眼就能看到 */
 document.getElementById('build-tag').textContent = `build ${BUILD}`;
