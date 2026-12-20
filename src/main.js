@@ -191,25 +191,29 @@ function legalHtml(d) {
     </div>`;
 }
 
-/* 附件照片页：一行两张的表格，格线就是照片边框 */
+/* 附件照片页：整改单一行两张；考核单一行一张、上下两层、一页两张（12-20 王群：考核单照片放大）。
+   表格格线就是照片边框 */
 function attachPage(d) {
+  const per = docType === 'kh' ? 1 : 2;
   const cells = d.photos.map(
     (p, i) => `<td class="ph">
          <img src="${esc(p.url || p)}" alt="隐患照片${i + 1}" />
          <div class="ph-cap">${esc(p.cap || `照片 ${i + 1}`)}</div>
        </td>`
   );
-  if (cells.length % 2) cells.push('<td class="ph ph-empty"></td>');
+  while (cells.length % per) cells.push('<td class="ph ph-empty"></td>');
 
   const rows = [];
-  for (let i = 0; i < cells.length; i += 2) {
-    rows.push(`<tr>${cells[i]}${cells[i + 1]}</tr>`);
+  for (let i = 0; i < cells.length; i += per) {
+    rows.push(`<tr>${cells.slice(i, i + per).join('')}</tr>`);
   }
+  const cols = per === 1 ? '<col style="width:600px" />'
+    : '<col style="width:300px" /><col style="width:300px" />';
 
   return `<div class="page">
-      <table class="form attach">
-        <colgroup><col style="width:300px" /><col style="width:300px" /></colgroup>
-        <tr><td class="attach-head" colspan="2">
+      <table class="form attach${per === 1 ? ' attach-1' : ''}">
+        <colgroup>${cols}</colgroup>
+        <tr><td class="attach-head" colspan="${per}">
           附件：隐患照片${(() => {
             /* 🔴 编号要跟着当前单据类型取：考核单打印时 d.no（整改单编号）是空的，
                照抄会印出一个没有编号的附件页标题 */
@@ -1281,7 +1285,7 @@ function dbg() {
   ].join(' ｜ ');
 }
 
-const BUILD = '2026-12-20a';
+const BUILD = '2026-12-20b';
 
 /* 版本号常驻工具条 —— 排查「线上到底更新没有」时第一眼就能看到 */
 document.getElementById('build-tag').textContent = `build ${BUILD}`;

@@ -340,6 +340,9 @@ td.ph img {
 /* 奇数张时补的空格子：不留内容，只把右边框闭合 */
 td.ph-empty { height: 62mm; }
 
+/* 考核单：一行一张，照片高 105mm —— 可打印高 247mm 减标题行，两行（照片＋图注＋内边距约 114mm）正好一页两张 */
+table.attach-1 td.ph img { height: 105mm; }
+
 .empty-hint {
   padding: 40px;
   text-align: center;

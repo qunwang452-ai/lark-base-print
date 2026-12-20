@@ -134,9 +134,10 @@ function fit(img, boxW, boxH) {
   return { width: EMU_PX(img.w * k), height: EMU_PX(img.h * k) };
 }
 
-/* 附件照片页：一行两张，同 style.css（每格 79.45mm，照片高 62mm） */
-async function attachSection(photos, no) {
-  const half = 158.9 / 2;
+/* 附件照片页，同 style.css：整改单一行两张（每格 79.45mm，照片高 62mm）；
+   考核单 per=1，一行一张（照片高 105mm），一页两张 */
+async function attachSection(photos, no, per = 2) {
+  const W = 158.9, cw = W / per, ph = per === 1 ? 105 : 62;
   const cells = [];
   let fail = 0;
   for (let i = 0; i < photos.length; i++) {
@@ -147,18 +148,18 @@ async function attachSection(photos, no) {
       img
         ? new Paragraph({ alignment: AlignmentType.CENTER,
             children: [new ImageRun({ type: img.type, data: img.data,
-              transformation: fit(img, half - 4, 62) })] })
+              transformation: fit(img, cw - 4, ph) })] })
         : new Paragraph({ alignment: AlignmentType.CENTER, children: [run('（照片未能载入，请手动插入）', { size: 10.5 })] }),
       ...paras(p.cap || `照片 ${i + 1}`, { size: 10.5, align: AlignmentType.CENTER, before: 40 }),
-    ], { w: half }));
+    ], { w: cw }));
   }
-  if (cells.length % 2) cells.push(cell(new Paragraph(''), { w: half }));
+  while (cells.length % per) cells.push(cell(new Paragraph(''), { w: cw }));
 
   const rows = [row([cell(paras(`附件：隐患照片${no ? `（编号 ${no}）` : ''}`,
-    { bold: true, align: AlignmentType.CENTER }), { w: 158.9, span: 2 })])];
-  for (let i = 0; i < cells.length; i += 2) rows.push(row([cells[i], cells[i + 1]], 66));
+    { bold: true, align: AlignmentType.CENTER }), { w: W, span: per })])];
+  for (let i = 0; i < cells.length; i += per) rows.push(row(cells.slice(i, i + per), ph + 4));
 
-  return { blocks: [table([half, half], rows)], fail };
+  return { blocks: [table(Array(per).fill(cw), rows)], fail };
 }
 
 /* 编号行＋浮动二维码（整改单、考核单共用）。同打印版：浮动挂在编号行右上方，不占流式高度，
@@ -282,7 +283,7 @@ async function khDoc(d, t) {
   const qr = d.qr ? await loadImage(d.qr) : null;
   if (qr) head.splice(head.length - 1, 1, qrNoLine(d.noKh, d, qr, W));
   const body = [...head, table(C, rows)];
-  const a = d.photos?.length ? await attachSection(d.photos, d.noKh) : null;
+  const a = d.photos?.length ? await attachSection(d.photos, d.noKh, 1) : null;
   return { body, attach: a?.blocks, fail: a?.fail || 0 };
 }
 
