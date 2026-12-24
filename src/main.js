@@ -374,10 +374,11 @@ function renderPenalty(d) {
       </div>` : ''}`;
 
   const page1 = `
-    <div class="page">
+    <div class="page${d.noKh ? '' : ' draft'}">
+      ${d.noKh ? '' : '<div class="draft-mark">未发号　样稿无效</div>'}
       <p class="doc-title">环境、职业健康安全条款违约金通知单</p>
       <p class="doc-subtitle">（CCEPC-PM-AQ-29）</p>
-      <p class="doc-no">编号：${esc(d.noKh)}${qrBadge(d)}</p>
+      <p class="doc-no">编号：${d.noKh ? esc(d.noKh) : '<span class="no-missing">未发号</span>'}${qrBadge(d)}</p>
       <table class="form kh">
         <colgroup>
           <col style="width:112px" /><col style="width:276px" />
@@ -630,7 +631,9 @@ async function load() {
       + (clash.includes('责任单位') ? '；🔴 责任单位不一致，不能合并打印，请按单位分开选' : '')
       + (clash.filter((c) => c !== '责任单位').length
         ? `；${clash.filter((c) => c !== '责任单位').join('、')}各条不一致，已取第 1 条` : '')
-    : `${list[0].no || '未发号（打印或下载 Word 时自动发号）'}　·　${picked.from}`)
+    : `${docType === 'kh'
+        ? (list[0].noKh ? `考核单 ${list[0].noKh}` : '考核单未发号（六项填齐约 1 分钟后系统自动发号）')
+        : (list[0].no || '整改单未发号（打印或下载 Word 时自动发号）')}　·　${picked.from}`)
     + (lastPicked.length ? `　·　违反条款只印了第 ${lastPicked.join('／')} 项，请看预览核对` : '');
   const warn = over
     ? `${head}；🔴 隐患栏共 ${chars} 字，超过一页可容的 ${CONTENT_LIMIT} 字，`
@@ -1170,8 +1173,32 @@ async function inspectorMismatch(table, byName, recordIds) {
   return '';
 }
 
+/* 🔴 12-24 改（王群：内容填完整了才有编号，有了编号才能打印）：
+   考核单号由 Base 自动化流程「考核单自动发号」在六项齐全时发，插件只核对、不发号。
+   整改单要把多条合成一张单，仍在打印时发号。 */
+async function checkKh() {
+  if (!ctx) return null;
+  const meta = ctx.byName.get(FIELDS.noKh);
+  const cur = [];
+  for (const rid of ctx.ids) cur.push(((await ctx.table.getCellString(meta.id, rid)) || '').trim());
+  if (cur.some((v) => !v)) {
+    throw new Error('考核单还没有编号，不能打印。系统在隐患描述、整改前图片、责任单位、检查人员、违章条目、'
+      + '考核金额六项都填齐、且检查人员所属项目与所在项目一致后，约 1 分钟自动发号；请补齐后点「刷新」再打印');
+  }
+  const nos = [...new Set(cur)];
+  if (nos.length > 1) throw new Error(`选中的记录各有自己的考核单号（${nos.join('、')}），考核单一条隐患一张单，请分开选、分开打印`);
+  const reg = await regOpen();
+  const rows = (await regRows(reg)).filter((r) => r.no === nos[0]);
+  const live = rows.filter((r) => r.state !== '作废');
+  if (!rows.length) throw new Error(`考核单编号 ${nos[0]} 不在「${REG.table}」里（可能是手工填写或改过），已停止打印，请联系安全总监核对`);
+  if (!live.length) throw new Error(`考核单编号 ${nos[0]} 已登记作废，不能再打印`);
+  if (live.length > 1) throw new Error(`考核单编号 ${nos[0]} 在「${REG.table}」里登记了 ${live.length} 次（重号），已停止打印，请联系安全总监处理`);
+  return { no: nos[0], made: false };
+}
+
 async function issue(kind) {
   if (!ctx) return null;
+  if (kind === 'kh') return checkKh();
   setStatus('核对检查人员与所在项目…');
   const bad = await inspectorMismatch(ctx.table, ctx.byName, ctx.ids);
   if (bad) throw new Error(bad);
@@ -1285,7 +1312,7 @@ function dbg() {
   ].join(' ｜ ');
 }
 
-const BUILD = '2026-12-20b';
+const BUILD = '2026-12-24a';
 
 /* 版本号常驻工具条 —— 排查「线上到底更新没有」时第一眼就能看到 */
 document.getElementById('build-tag').textContent = `build ${BUILD}`;

@@ -434,3 +434,21 @@ table.attach-1 td.ph img { height: 105mm; }
 
 /* 合并开单时的「须自行填隐患编号」——这行是警示，要看得见 */
 .qr-warn { font-weight: 700; }
+
+/* 🔴 12-24 加：考核单未发号时的「样稿无效」水印。打印也保留 ——
+   截图或 Ctrl+P 绕过按钮打出来的单子一眼可辨，不能当正式单用。 */
+.page.draft { position: relative; }
+.draft-mark {
+  position: absolute;
+  top: 42%;
+  left: 50%;
+  transform: translate(-50%, -50%) rotate(-28deg);
+  font-size: 46pt;
+  font-weight: 700;
+  color: rgba(232, 100, 44, .28);
+  letter-spacing: 6px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 5;
+}
+.no-missing { color: #e8642c; font-weight: 700; }
