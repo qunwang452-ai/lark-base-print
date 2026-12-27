@@ -169,7 +169,7 @@ function qrNoLine(no, d, qr, W) {
     spacing: { before: 200, after: 80 },
     tabStops: [{ type: 'right', position: TW(W - 23) }],
     children: [run(`编号：${no || ''}`), new TextRun({ text: '\t' }),
-      run(d.qrGeneric ? '扫码上传整改照片（须自行填隐患编号）' : '扫码上传整改照片', { size: 9 }),
+      run(d.qrGeneric ? '扫码上传整改照片（须自行填隐患编号）' : d.qrZg ? '扫码上传整改照片（本单全部隐患一次传完）' : '扫码上传整改照片', { size: 9 }),
       new ImageRun({ type: 'png', data: qr.data,
         transformation: { width: EMU_PX(21), height: EMU_PX(21) },
         floating: {

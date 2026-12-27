@@ -38,9 +38,8 @@ const FIELDS = {
 
    🔴 只印在整改单（AQ-05）上。考核单是罚款通知，不需要回传照片。
 
-   🔴 一张单合并了多条隐患时印的是**通用码**（不带编号预填），因为一个码只能指一条。
-      此时分包必须自己抄编号，抄错就挂不上台账 —— 所以合并开单时码下方会多一行提示。
-      要让分包省掉抄编号这一步，就一条隐患开一张单。
+   🔴 一张单合并了多条隐患时（12-27 起）印**整改单码**：码里预填整改单编号，分包扫一次传完全部整改照片，
+      流程「整改回执（按整改单）→ 写回隐患台账」把回执挂到这张单的所有隐患。还没发号的预览阶段仍印通用码。
 
    🔴 官方坑：想用飞书分享面板里的二维码是不行的 —— 那个码不带预填参数。
       必须自己按带参数的链接生成码，也就是这里做的事。 */
@@ -78,6 +77,7 @@ async function makeQr(text) {
    同一个插件同时装在个人库和公司库里（11-19 迁公司库），写死常量会让公司库的单子指回个人库。 */
 const genericQrCache = {};
 let genericQr = '';   // mergeRecords 直接读它，由 attachQr 按当前所选记录刷新
+let zgMergedQr = '';  // 合并整改单已发号时的「整改单码」，同上
 
 /* 给每条记录挂上二维码，并备好通用码。renderAll 之前必须调用。 */
 async function attachQr(list) {
@@ -85,6 +85,15 @@ async function attachQr(list) {
   const formUrl = any ? any.split('?')[0] : RECEIPT_FORM_URL;
   if (!genericQrCache[formUrl]) genericQrCache[formUrl] = await makeQr(formUrl);
   genericQr = genericQrCache[formUrl];
+  /* 🔴 12-27 王群：合并单改印「整改单码」——码里预填整改单编号，分包扫一次传完本单全部整改照片，
+     流程「整改回执（按整改单）→ 写回隐患台账」按整改单编号把回执挂到这张单的所有隐患。
+     编号要先发出来才有码：预览阶段（还没发号）仍印通用码；打印／导出 Word 前 issue() 发号后会 load() 重算。 */
+  zgMergedQr = '';
+  const nos = [...new Set(list.map((d) => d.no).filter(Boolean))];
+  if (list.length > 1 && nos.length === 1) {
+    const k = encodeURIComponent('整改单编号'), h = encodeURIComponent('隐患编号');
+    zgMergedQr = await makeQr(`${formUrl}?prefill_${k}=${encodeURIComponent(nos[0])}&hide_${k}=1&hide_${h}=1`);
+  }
   for (const d of list) {
     /* 🔴 链接算不出来时回落到通用码，而不是不印码 —— 单子发出去了才发现
        没法回传就太晚了。回落时同样标 qrGeneric，让「须自行填隐患编号」那行出来，
@@ -234,6 +243,7 @@ function qrBadge(d) {
          <span class="qr-caps">
            <span class="qr-cap">扫码上传<br/>整改照片</span>
            ${d.qrGeneric ? '<span class="qr-cap qr-warn">须自行填<br/>隐患编号</span>' : ''}
+           ${d.qrZg ? '<span class="qr-cap">本单全部隐患<br/>一次传完</span>' : ''}
          </span>
          <span class="qr-img"><img src="${d.qr}" alt="整改回执二维码" /></span>
        </span>`
@@ -503,8 +513,9 @@ function mergeRecords(list) {
     photos,
     /* 🔴 合并单印通用码：一个码指不了多条隐患。分包得自己抄编号，
        所以 qrGeneric 置真，版面上会多印一行提示。 */
-    qr: genericQr,
-    qrGeneric: true,
+    qr: (docType === 'zg' && zgMergedQr) ? zgMergedQr : genericQr,
+    qrGeneric: !(docType === 'zg' && zgMergedQr),
+    qrZg: docType === 'zg' && !!zgMergedQr,
   };
 }
 
@@ -1312,7 +1323,7 @@ function dbg() {
   ].join(' ｜ ');
 }
 
-const BUILD = '2026-12-24a';
+const BUILD = '2026-12-27a';
 
 /* 版本号常驻工具条 —— 排查「线上到底更新没有」时第一眼就能看到 */
 document.getElementById('build-tag').textContent = `build ${BUILD}`;
