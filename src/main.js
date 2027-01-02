@@ -653,6 +653,18 @@ async function load() {
     : head;
   setStatus(missing.length ? `${warn}；这些字段在当前表里找不到：${missing.join('、')}` : warn,
             missing.length > 0 || clash.length > 0 || over);
+  /* 01-02：整改单同项目、同责任单位、同检查人员、同检查日期共用一个号。预览时就告诉他本单共几条、勾全没有 */
+  const zgNos = uniq('no');
+  if (docType !== 'kh' && zgNos.length === 1 && list.every((d) => d.no)) {
+    try {
+      const all = await zgIdsOf(zgNos[0]);
+      const more = all.length - picked.ids.length;
+      if (more > 0) {
+        setStatus(`${warn}；🔴 整改单 ${zgNos[0]} 在台账里共 ${all.length} 条隐患，还有 ${more} 条没勾选`
+          + '——同一个编号是同一张单，请全部勾选再打印', true);
+      }
+    } catch { /* 读不到整列时不提示，打印前 checkZg 仍会再核一次 */ }
+  }
 }
 
 /* 读一条记录的全部字段 */
@@ -1231,7 +1243,28 @@ async function checkZg() {
   if (!rows.length) throw new Error(`整改单编号 ${nos[0]} 不在「${REG.table}」里（可能是手工填写或改过），已停止打印，请联系安全总监核对`);
   if (!live.length) throw new Error(`整改单编号 ${nos[0]} 已登记作废，不能再打印`);
   if (live.length > 1) throw new Error(`整改单编号 ${nos[0]} 在「${REG.table}」里登记了 ${live.length} 次（重号），已停止打印，请联系安全总监处理`);
+  /* 🔴 同一个号是一张单：台账里挂这个号的隐患必须全部勾上，漏勾的不会印在单上 */
+  const all = await zgIdsOf(nos[0]);
+  const miss = all.filter((id) => !ctx.ids.includes(id));
+  if (miss.length) {
+    throw new Error(`整改单 ${nos[0]} 在台账里共 ${all.length} 条隐患，你只勾选了 ${ctx.ids.length} 条。`
+      + `同一个编号就是同一张单，漏勾的隐患不会印在单上——请把这 ${all.length} 条全部勾选`
+      + '（在台账里按「整改单编号」筛选或搜索这个号）再打印');
+  }
   return { no: nos[0], made: false };
+}
+
+/* 台账里整改单编号＝no 的全部记录 ID（整列按页读，每页 200） */
+async function zgIdsOf(no) {
+  const f = await ctx.table.getField(ctx.byName.get(FIELDS.no).id);
+  const out = [];
+  let pageToken;
+  do {
+    const res = await f.getFieldValueListByPage({ pageSize: 200, pageToken, stringValue: true });
+    for (const v of res.fieldValues) if (String(v.value || '').trim() === no) out.push(v.recordId);
+    pageToken = res.hasMore ? res.pageToken : undefined;
+  } while (pageToken);
+  return out;
 }
 
 async function issue(kind) {
@@ -1347,7 +1380,7 @@ function dbg() {
   ].join(' ｜ ');
 }
 
-const BUILD = '2027-01-02a';
+const BUILD = '2027-01-02b';
 
 /* 版本号常驻工具条 —— 排查「线上到底更新没有」时第一眼就能看到 */
 document.getElementById('build-tag').textContent = `build ${BUILD}`;
