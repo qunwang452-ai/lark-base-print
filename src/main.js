@@ -263,10 +263,11 @@ function renderOne(d) {
 
   /* 第一页：单据本体。列宽用 colgroup 锁死，与模板 tblGrid 一致 */
   const page1 = `
-    <div class="page">
+    <div class="page${d.no ? '' : ' draft'}">
+      ${d.no ? '' : '<div class="draft-mark">未发号　样稿无效</div>'}
       <p class="doc-title">安全隐患通知(整改)单</p>
       <p class="doc-subtitle">（CCEPC-PM-AQ-05）</p>
-      <p class="doc-no">编号：${esc(d.no)}${qrHtml}</p>
+      <p class="doc-no">编号：${d.no ? esc(d.no) : '<span class="no-missing">未发号</span>'}${qrHtml}</p>
       <table class="form">
         <colgroup>
           <col style="width:118px" /><col style="width:108px" />
@@ -644,7 +645,7 @@ async function load() {
         ? `；${clash.filter((c) => c !== '责任单位').join('、')}各条不一致，已取第 1 条` : '')
     : `${docType === 'kh'
         ? (list[0].noKh ? `考核单 ${list[0].noKh}` : '考核单未发号（六项填齐约 1 分钟后系统自动发号）')
-        : (list[0].no || '整改单未发号（打印或下载 Word 时自动发号）')}　·　${picked.from}`)
+        : (list[0].no || '整改单未发号（处理方式选「下发整改单」并填齐描述、整改前图片、责任单位、检查人员，约 1 分钟系统自动发号）')}　·　${picked.from}`)
     + (lastPicked.length ? `　·　违反条款只印了第 ${lastPicked.join('／')} 项，请看预览核对` : '');
   const warn = over
     ? `${head}；🔴 隐患栏共 ${chars} 字，超过一页可容的 ${CONTENT_LIMIT} 字，`
@@ -1207,16 +1208,39 @@ async function checkKh() {
   return { no: nos[0], made: false };
 }
 
+/* 🔴 01-02 改（王群：整改单也像考核单一样录入即出号）：整改单号由 Base 流程「整改单自动发号」发——
+   处理方式选「下发整改单」且描述、整改前图片、责任单位、检查人员、项目、检查日期齐全即发；
+   同一项目、同一责任单位、同一检查人员、同一检查日期的隐患沿用同一个号（合并成一张单）。插件只核对、不发号。 */
+async function checkZg() {
+  if (!ctx) return null;
+  const meta = ctx.byName.get(FIELDS.no);
+  const cur = [];
+  for (const rid of ctx.ids) cur.push(((await ctx.table.getCellString(meta.id, rid)) || '').trim());
+  if (cur.some((v) => !v)) {
+    throw new Error('整改单还没有编号，不能打印。请在台账把「处理方式」选为「下发整改单，限期改正」，'
+      + '并填齐隐患描述、整改前图片、责任单位、检查人员、所在项目、检查日期，约 1 分钟系统自动发号；出号后点「刷新」再打印');
+  }
+  const nos = [...new Set(cur)];
+  if (nos.length > 1) {
+    throw new Error(`选中的记录分属 ${nos.length} 张整改单（${nos.join('、')}）。同一项目、同一责任单位、同一检查人员、`
+      + '同一检查日期的隐患才是一张单，请按编号分开选、分开打印');
+  }
+  const reg = await regOpen();
+  const rows = (await regRows(reg)).filter((r) => r.no === nos[0]);
+  const live = rows.filter((r) => r.state !== '作废');
+  if (!rows.length) throw new Error(`整改单编号 ${nos[0]} 不在「${REG.table}」里（可能是手工填写或改过），已停止打印，请联系安全总监核对`);
+  if (!live.length) throw new Error(`整改单编号 ${nos[0]} 已登记作废，不能再打印`);
+  if (live.length > 1) throw new Error(`整改单编号 ${nos[0]} 在「${REG.table}」里登记了 ${live.length} 次（重号），已停止打印，请联系安全总监处理`);
+  return { no: nos[0], made: false };
+}
+
 async function issue(kind) {
   if (!ctx) return null;
   if (kind === 'kh') return checkKh();
   setStatus('核对检查人员与所在项目…');
   const bad = await inspectorMismatch(ctx.table, ctx.byName, ctx.ids);
   if (bad) throw new Error(bad);
-  setStatus('发号中…');
-  const r = await ensureOrderNo(ctx.table, ctx.byName, ctx.ids, kind);
-  await load();
-  return r;
+  return checkZg();
 }
 
 function blocked(kind) {
@@ -1323,7 +1347,7 @@ function dbg() {
   ].join(' ｜ ');
 }
 
-const BUILD = '2026-12-27a';
+const BUILD = '2027-01-02a';
 
 /* 版本号常驻工具条 —— 排查「线上到底更新没有」时第一眼就能看到 */
 document.getElementById('build-tag').textContent = `build ${BUILD}`;
